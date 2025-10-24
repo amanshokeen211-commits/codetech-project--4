@@ -1,0 +1,896 @@
+# manufacturing_optimization.ipynb
+
+# %% [markdown]
+# # Manufacturing Production Optimization
+# ## Solving Business Problems with Linear Programming
+# 
+# **Business Problem:** A manufacturing company wants to optimize its production plan to maximize profits while considering constraints like resource availability, machine capacity, and market demand.
+# 
+# **Objectives:**
+# - Maximize total profit
+# - Satisfy market demand
+# - Stay within resource constraints
+# - Optimize machine utilization
+
+# %%
+import pandas as pd
+import numpy as np
+import pulp
+import matplotlib.pyplot as plt
+import seaborn as sns
+from typing import Dict, List, Tuple
+import warnings
+warnings.filterwarnings('ignore')
+
+# Set style for better visualizations
+plt.style.use('seaborn-v0_8')
+sns.set_palette("husl")
+
+print("✅ Libraries imported successfully!")
+
+# %% [markdown]
+# ## 1. Problem Definition
+# 
+# A company manufactures 4 products (P1, P2, P3, P4) using 3 machines (M1, M2, M3) and 2 raw materials (R1, R2). We need to determine the optimal production quantity for each product to maximize profit.
+
+# %%
+# Generate sample manufacturing data
+np.random.seed(42)
+
+class ManufacturingDataGenerator:
+    def __init__(self):
+        self.products = ['P1', 'P2', 'P3', 'P4']
+        self.machines = ['M1', 'M2', 'M3']
+        self.materials = ['R1', 'R2']
+        
+    def generate_data(self):
+        # Product data: selling price, production cost, profit margin, demand
+        product_data = {
+            'product': self.products,
+            'selling_price': [120, 85, 150, 95],
+            'production_cost': [65, 45, 80, 50],
+            'min_demand': [20, 30, 15, 25],
+            'max_demand': [100, 120, 80, 90]
+        }
+        
+        # Machine capacity (hours available per week)
+        machine_data = {
+            'machine': self.machines,
+            'capacity': [240, 200, 180]  # hours per week
+        }
+        
+        # Material availability (units available per week)
+        material_data = {
+            'material': self.materials,
+            'availability': [1000, 800]  # units per week
+        }
+        
+        # Machine time required per product (hours per unit)
+        machine_time_requirements = np.random.uniform(0.5, 3.0, (len(self.products), len(self.machines)))
+        machine_time_df = pd.DataFrame(
+            machine_time_requirements,
+            index=self.products,
+            columns=self.machines
+        )
+        
+        # Material requirements per product (units per product)
+        material_requirements = np.random.uniform(2, 8, (len(self.products), len(self.materials)))
+        material_df = pd.DataFrame(
+            material_requirements,
+            index=self.products,
+            columns=self.materials
+        )
+        
+        return {
+            'products': pd.DataFrame(product_data),
+            'machines': pd.DataFrame(machine_data),
+            'materials': pd.DataFrame(material_data),
+            'machine_time': machine_time_df,
+            'material_usage': material_df
+        }
+
+# Generate the data
+generator = ManufacturingDataGenerator()
+data = generator.generate_data()
+
+# Display the data
+print("📊 PRODUCT DATA")
+print("="*50)
+display(data['products'])
+
+print("\n⚙️ MACHINE CAPACITY")
+print("="*50)
+display(data['machines'])
+
+print("\n📦 MATERIAL AVAILABILITY")
+print("="*50)
+display(data['materials'])
+
+print("\n⏱️ MACHINE TIME REQUIREMENTS (hours per unit)")
+print("="*50)
+display(data['machine_time'])
+
+print("\n🏭 MATERIAL REQUIREMENTS (units per product)")
+print("="*50)
+display(data['material_usage'])
+
+# %% [markdown]
+# ## 2. Data Visualization
+
+# %%
+class DataVisualizer:
+    def __init__(self, data):
+        self.data = data
+    
+    def plot_product_economics(self):
+        fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 10))
+        
+        # Product prices and costs
+        products = self.data['products']
+        x = range(len(products))
+        
+        # Plot 1: Selling Price vs Production Cost
+        width = 0.35
+        ax1.bar([i - width/2 for i in x], products['selling_price'], width, label='Selling Price', alpha=0.8)
+        ax1.bar([i + width/2 for i in x], products['production_cost'], width, label='Production Cost', alpha=0.8)
+        ax1.set_title('Selling Price vs Production Cost')
+        ax1.set_xlabel('Products')
+        ax1.set_ylabel('Amount ($)')
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(products['product'])
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
+        
+        # Plot 2: Profit Margin
+        profit_margin = products['selling_price'] - products['production_cost']
+        bars = ax2.bar(x, profit_margin, color='green', alpha=0.7)
+        ax2.set_title('Profit Margin per Product')
+        ax2.set_xlabel('Products')
+        ax2.set_ylabel('Profit Margin ($)')
+        ax2.set_xticks(x)
+        ax2.set_xticklabels(products['product'])
+        ax2.grid(True, alpha=0.3)
+        
+        # Add value labels on bars
+        for bar in bars:
+            height = bar.get_height()
+            ax2.text(bar.get_x() + bar.get_width()/2., height,
+                    f'${height:.0f}', ha='center', va='bottom')
+        
+        # Plot 3: Demand Constraints
+        ax3.bar([i - 0.2 for i in x], products['min_demand'], width=0.4, label='Min Demand', alpha=0.7)
+        ax3.bar([i + 0.2 for i in x], products['max_demand'], width=0.4, label='Max Demand', alpha=0.7)
+        ax3.set_title('Demand Constraints')
+        ax3.set_xlabel('Products')
+        ax3.set_ylabel('Units')
+        ax3.set_xticks(x)
+        ax3.set_xticklabels(products['product'])
+        ax3.legend()
+        ax3.grid(True, alpha=0.3)
+        
+        # Plot 4: Machine Capacity
+        machines = self.data['machines']
+        x_machines = range(len(machines))
+        ax4.bar(x_machines, machines['capacity'], color='orange', alpha=0.7)
+        ax4.set_title('Machine Capacity (hours/week)')
+        ax4.set_xlabel('Machines')
+        ax4.set_ylabel('Hours Available')
+        ax4.set_xticks(x_machines)
+        ax4.set_xticklabels(machines['machine'])
+        ax4.grid(True, alpha=0.3)
+        
+        plt.tight_layout()
+        plt.show()
+    
+    def plot_resource_requirements(self):
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+        
+        # Machine time requirements heatmap
+        sns.heatmap(self.data['machine_time'], annot=True, cmap='YlOrRd', ax=ax1)
+        ax1.set_title('Machine Time Requirements\n(hours per unit)')
+        
+        # Material requirements heatmap
+        sns.heatmap(self.data['material_usage'], annot=True, cmap='Blues', ax=ax2)
+        ax2.set_title('Material Requirements\n(units per product)')
+        
+        plt.tight_layout()
+        plt.show()
+
+# Create visualizations
+visualizer = DataVisualizer(data)
+visualizer.plot_product_economics()
+visualizer.plot_resource_requirements()
+
+# %% [markdown]
+# ## 3. Linear Programming Model Setup
+
+# %%
+class ProductionOptimizer:
+    def __init__(self, data):
+        self.data = data
+        self.problem = None
+        self.decision_vars = {}
+        self.solution = None
+        
+    def build_model(self):
+        """Build the linear programming model"""
+        # Initialize the problem
+        self.problem = pulp.LpProblem("Production_Optimization", pulp.LpMaximize)
+        
+        # Create decision variables
+        products = self.data['products']['product'].tolist()
+        self.decision_vars = pulp.LpVariable.dicts(
+            "Production", 
+            products, 
+            lowBound=0,
+            cat='Continuous'
+        )
+        
+        # Objective function: Maximize total profit
+        profit_margin = {
+            row['product']: row['selling_price'] - row['production_cost'] 
+            for _, row in self.data['products'].iterrows()
+        }
+        
+        self.problem += pulp.lpSum([
+            profit_margin[product] * self.decision_vars[product] 
+            for product in products
+        ]), "Total_Profit"
+        
+        # Add constraints
+        
+        # 1. Machine capacity constraints
+        machines = self.data['machines']['machine'].tolist()
+        machine_capacity = {
+            row['machine']: row['capacity'] 
+            for _, row in self.data['machines'].iterrows()
+        }
+        
+        for machine in machines:
+            self.problem += pulp.lpSum([
+                self.data['machine_time'].loc[product, machine] * self.decision_vars[product]
+                for product in products
+            ]) <= machine_capacity[machine], f"Machine_{machine}_Capacity"
+        
+        # 2. Material availability constraints
+        materials = self.data['materials']['material'].tolist()
+        material_availability = {
+            row['material']: row['availability'] 
+            for _, row in self.data['materials'].iterrows()
+        }
+        
+        for material in materials:
+            self.problem += pulp.lpSum([
+                self.data['material_usage'].loc[product, material] * self.decision_vars[product]
+                for product in products
+            ]) <= material_availability[material], f"Material_{material}_Availability"
+        
+        # 3. Demand constraints
+        for _, row in self.data['products'].iterrows():
+            product = row['product']
+            min_demand = row['min_demand']
+            max_demand = row['max_demand']
+            
+            # Minimum demand constraint
+            self.problem += self.decision_vars[product] >= min_demand, f"Min_Demand_{product}"
+            
+            # Maximum demand constraint
+            self.problem += self.decision_vars[product] <= max_demand, f"Max_Demand_{product}"
+    
+    def solve(self):
+        """Solve the optimization problem"""
+        if self.problem is None:
+            self.build_model()
+        
+        # Solve the problem
+        self.problem.solve(pulp.PULP_CBC_CMD(msg=1))
+        
+        # Store solution
+        self.solution = {
+            'status': pulp.LpStatus[self.problem.status],
+            'objective_value': pulp.value(self.problem.objective),
+            'production_quantities': {
+                var.name: var.varValue for var in self.problem.variables()
+            },
+            'constraints': {
+                name: {
+                    'slack': constraint.slack,
+                    'shadow_price': constraint.pi
+                } for name, constraint in self.problem.constraints.items()
+            }
+        }
+        
+        return self.solution
+    
+    def print_solution(self):
+        """Print the optimization results"""
+        if self.solution is None:
+            print("No solution available. Please run solve() first.")
+            return
+        
+        print("="*70)
+        print("🎯 OPTIMIZATION RESULTS")
+        print("="*70)
+        print(f"Solution Status: {self.solution['status']}")
+        print(f"Total Profit: ${self.solution['objective_value']:,.2f}")
+        print("\n📦 OPTIMAL PRODUCTION QUANTITIES:")
+        print("-"*40)
+        
+        for var_name, quantity in self.solution['production_quantities'].items():
+            product = var_name.replace("Production_", "")
+            print(f"{product}: {quantity:,.1f} units")
+        
+        print("\n⚙️ CONSTRAINT ANALYSIS:")
+        print("-"*40)
+        
+        # Group constraints by type
+        machine_constraints = {k: v for k, v in self.solution['constraints'].items() if 'Machine' in k}
+        material_constraints = {k: v for k, v in self.solution['constraints'].items() if 'Material' in k}
+        demand_constraints = {k: v for k, v in self.solution['constraints'].items() if 'Demand' in k}
+        
+        print("\nMachine Constraints (Slack = Unused Capacity):")
+        for constraint, info in machine_constraints.items():
+            machine = constraint.replace("Machine_", "").replace("_Capacity", "")
+            print(f"  {machine}: {info['slack']:.1f} hours slack")
+        
+        print("\nMaterial Constraints (Slack = Unused Material):")
+        for constraint, info in material_constraints.items():
+            material = constraint.replace("Material_", "").replace("_Availability", "")
+            print(f"  {material}: {info['slack']:.1f} units slack")
+        
+        print("\nDemand Constraints (Active if slack = 0):")
+        for constraint, info in demand_constraints.items():
+            if "Min_Demand" in constraint:
+                product = constraint.replace("Min_Demand_", "")
+                status = "Binding" if info['slack'] == 0 else "Non-binding"
+                print(f"  Min Demand {product}: {status}")
+
+# Build and solve the model
+optimizer = ProductionOptimizer(data)
+solution = optimizer.solve()
+optimizer.print_solution()
+
+# %% [markdown]
+# ## 4. Sensitivity Analysis
+
+# %%
+class SensitivityAnalyzer:
+    def __init__(self, optimizer, data):
+        self.optimizer = optimizer
+        self.data = data
+    
+    def analyze_profit_sensitivity(self, variation_range=0.2, steps=10):
+        """Analyze sensitivity to profit margin changes"""
+        products = self.data['products']['product'].tolist()
+        base_profits = {
+            row['product']: row['selling_price'] - row['production_cost']
+            for _, row in self.data['products'].iterrows()
+        }
+        
+        variations = np.linspace(1 - variation_range, 1 + variation_range, steps)
+        results = {product: [] for product in products}
+        total_profits = []
+        
+        print("🔍 PROFIT MARGIN SENSITIVITY ANALYSIS")
+        print("="*60)
+        
+        for variation in variations:
+            # Modify profit margins
+            modified_profits = {
+                product: base_profit * variation
+                for product, base_profit in base_profits.items()
+            }
+            
+            # Rebuild objective function
+            self.optimizer.problem += pulp.lpSum([
+                modified_profits[product] * self.optimizer.decision_vars[product]
+                for product in products
+            ]), "Modified_Profit"
+            
+            # Resolve
+            self.optimizer.problem.solve(pulp.PULP_CBC_CMD(msg=0))
+            
+            # Store results
+            for product in products:
+                results[product].append(self.optimizer.decision_vars[product].varValue)
+            
+            total_profits.append(pulp.value(self.optimizer.problem.objective))
+        
+        # Plot results
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+        
+        # Plot 1: Production quantity sensitivity
+        for product in products:
+            ax1.plot([f"{v*100:.0f}%" for v in variations], results[product], 
+                    marker='o', label=product, linewidth=2)
+        
+        ax1.set_title('Production Quantity vs Profit Margin Variation')
+        ax1.set_xlabel('Profit Margin Variation (%)')
+        ax1.set_ylabel('Production Quantity')
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
+        plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
+        
+        # Plot 2: Total profit sensitivity
+        ax2.plot([f"{v*100:.0f}%" for v in variations], total_profits, 
+                marker='s', color='red', linewidth=2)
+        ax2.set_title('Total Profit vs Profit Margin Variation')
+        ax2.set_xlabel('Profit Margin Variation (%)')
+        ax2.set_ylabel('Total Profit ($)')
+        ax2.grid(True, alpha=0.3)
+        plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
+        
+        plt.tight_layout()
+        plt.show()
+        
+        return results, total_profits
+    
+    def analyze_capacity_sensitivity(self):
+        """Analyze sensitivity to machine capacity changes"""
+        machines = self.data['machines']['machine'].tolist()
+        base_capacities = {
+            row['machine']: row['capacity'] 
+            for _, row in self.data['machines'].iterrows()
+        }
+        
+        capacity_increases = [0, 10, 20, 30, 40, 50]  # hours
+        results = {}
+        
+        print("\n🔍 MACHINE CAPACITY SENSITIVITY ANALYSIS")
+        print("="*60)
+        
+        for machine in machines:
+            results[machine] = []
+            
+            for increase in capacity_increases:
+                # Modify capacity for this machine
+                original_constraint = self.optimizer.problem.constraints.get(f"Machine_{machine}_Capacity")
+                if original_constraint:
+                    # Create new constraint
+                    new_capacity = base_capacities[machine] + increase
+                    new_constraint = pulp.LpConstraint(
+                        e=original_constraint,
+                        sense=original_constraint.sense,
+                        name=f"Machine_{machine}_Capacity_Temp",
+                        rhs=new_capacity
+                    )
+                    
+                    # Temporarily replace constraint
+                    self.optimizer.problem.constraints[f"Machine_{machine}_Capacity"] = new_constraint
+                    
+                    # Solve
+                    self.optimizer.problem.solve(pulp.PULP_CBC_CMD(msg=0))
+                    
+                    results[machine].append(pulp.value(self.optimizer.problem.objective))
+                
+                # Restore original constraint
+                self.optimizer.problem.constraints[f"Machine_{machine}_Capacity"] = original_constraint
+        
+        # Plot results
+        plt.figure(figsize=(12, 6))
+        for machine in machines:
+            plt.plot(capacity_increases, results[machine], marker='o', label=machine, linewidth=2)
+        
+        plt.title('Total Profit vs Machine Capacity Increase')
+        plt.xlabel('Additional Capacity (hours)')
+        plt.ylabel('Total Profit ($)')
+        plt.legend()
+        plt.grid(True, alpha=0.3)
+        plt.show()
+        
+        return results
+
+# Perform sensitivity analysis
+sensitivity_analyzer = SensitivityAnalyzer(optimizer, data)
+profit_sensitivity = sensitivity_analyzer.analyze_profit_sensitivity()
+capacity_sensitivity = sensitivity_analyzer.analyze_capacity_sensitivity()
+
+# %% [markdown]
+# ## 5. Resource Utilization Analysis
+
+# %%
+def analyze_resource_utilization(optimizer, data):
+    """Analyze how efficiently resources are being used"""
+    
+    production_quantities = optimizer.solution['production_quantities']
+    products = data['products']['product'].tolist()
+    
+    print("📈 RESOURCE UTILIZATION ANALYSIS")
+    print("="*60)
+    
+    # Machine utilization
+    print("\n⚙️ MACHINE UTILIZATION:")
+    print("-"*40)
+    
+    machine_utilization = {}
+    for machine in data['machines']['machine']:
+        total_used = sum(
+            data['machine_time'].loc[product, machine] * 
+            production_quantities[f'Production_{product}']
+            for product in products
+        )
+        capacity = data['machines'][data['machines']['machine'] == machine]['capacity'].values[0]
+        utilization = (total_used / capacity) * 100
+        machine_utilization[machine] = utilization
+        
+        print(f"{machine}: {total_used:.1f}/{capacity:.0f} hours ({utilization:.1f}%)")
+    
+    # Material utilization
+    print("\n📦 MATERIAL UTILIZATION:")
+    print("-"*40)
+    
+    material_utilization = {}
+    for material in data['materials']['material']:
+        total_used = sum(
+            data['material_usage'].loc[product, material] * 
+            production_quantities[f'Production_{product}']
+            for product in products
+        )
+        availability = data['materials'][data['materials']['material'] == material]['availability'].values[0]
+        utilization = (total_used / availability) * 100
+        material_utilization[material] = utilization
+        
+        print(f"{material}: {total_used:.1f}/{availability:.0f} units ({utilization:.1f}%)")
+    
+    # Visualization
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+    
+    # Machine utilization
+    machines = list(machine_utilization.keys())
+    machine_utils = list(machine_utilization.values())
+    bars1 = ax1.bar(machines, machine_utils, color=['#FF6B6B', '#4ECDC4', '#45B7D1'])
+    ax1.set_title('Machine Utilization Rate')
+    ax1.set_ylabel('Utilization (%)')
+    ax1.set_ylim(0, 100)
+    ax1.grid(True, alpha=0.3)
+    
+    # Add value labels on bars
+    for bar in bars1:
+        height = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width()/2., height + 1,
+                f'{height:.1f}%', ha='center', va='bottom')
+    
+    # Material utilization
+    materials = list(material_utilization.keys())
+    material_utils = list(material_utilization.values())
+    bars2 = ax2.bar(materials, material_utils, color=['#96CEB4', '#FFEAA7'])
+    ax2.set_title('Material Utilization Rate')
+    ax2.set_ylabel('Utilization (%)')
+    ax2.set_ylim(0, 100)
+    ax2.grid(True, alpha=0.3)
+    
+    # Add value labels on bars
+    for bar in bars2:
+        height = bar.get_height()
+        ax2.text(bar.get_x() + bar.get_width()/2., height + 1,
+                f'{height:.1f}%', ha='center', va='bottom')
+    
+    plt.tight_layout()
+    plt.show()
+    
+    return machine_utilization, material_utilization
+
+# Analyze resource utilization
+machine_util, material_util = analyze_resource_utilization(optimizer, data)
+
+# %% [markdown]
+# ## 6. Scenario Analysis: What-If Scenarios
+
+# %%
+class ScenarioAnalyzer:
+    def __init__(self, data):
+        self.data = data
+    
+    def run_scenarios(self):
+        """Run different business scenarios"""
+        scenarios = {
+            'Base Case': {},
+            'High Demand': {'demand_multiplier': 1.5},
+            'Resource Shortage': {'resource_multiplier': 0.7},
+            'Premium Products': {'premium_focus': True},
+            'Cost Reduction': {'cost_reduction': 0.9}
+        }
+        
+        results = {}
+        
+        print("🎯 BUSINESS SCENARIO ANALYSIS")
+        print("="*60)
+        
+        for scenario_name, params in scenarios.items():
+            print(f"\n📋 Scenario: {scenario_name}")
+            print("-"*40)
+            
+            # Create modified data for scenario
+            modified_data = self._modify_data_for_scenario(params)
+            
+            # Solve optimization
+            scenario_optimizer = ProductionOptimizer(modified_data)
+            scenario_optimizer.build_model()
+            scenario_solution = scenario_optimizer.solve()
+            
+            # Store results
+            results[scenario_name] = {
+                'profit': scenario_solution['objective_value'],
+                'production': scenario_solution['production_quantities'],
+                'status': scenario_solution['status']
+            }
+            
+            print(f"Total Profit: ${scenario_solution['objective_value']:,.2f}")
+            print(f"Status: {scenario_solution['status']}")
+        
+        # Compare scenarios
+        self._plot_scenario_comparison(results)
+        
+        return results
+    
+    def _modify_data_for_scenario(self, params):
+        """Modify data based on scenario parameters"""
+        modified_data = {
+            'products': self.data['products'].copy(),
+            'machines': self.data['machines'].copy(),
+            'materials': self.data['materials'].copy(),
+            'machine_time': self.data['machine_time'].copy(),
+            'material_usage': self.data['material_usage'].copy()
+        }
+        
+        # Apply modifications based on scenario
+        if 'demand_multiplier' in params:
+            multiplier = params['demand_multiplier']
+            modified_data['products']['max_demand'] = (
+                modified_data['products']['max_demand'] * multiplier
+            ).astype(int)
+            print(f"  → Demand increased by {multiplier}x")
+        
+        if 'resource_multiplier' in params:
+            multiplier = params['resource_multiplier']
+            modified_data['machines']['capacity'] = (
+                modified_data['machines']['capacity'] * multiplier
+            ).astype(int)
+            modified_data['materials']['availability'] = (
+                modified_data['materials']['availability'] * multiplier
+            ).astype(int)
+            print(f"  → Resources reduced to {multiplier*100}%")
+        
+        if 'premium_focus' in params:
+            # Increase profit margins for premium products
+            premium_products = ['P1', 'P3']  # Assume P1 and P3 are premium
+            mask = modified_data['products']['product'].isin(premium_products)
+            modified_data['products'].loc[mask, 'selling_price'] *= 1.2
+            print(f"  → Premium products (P1, P3) price increased by 20%")
+        
+        if 'cost_reduction' in params:
+            multiplier = params['cost_reduction']
+            modified_data['products']['production_cost'] = (
+                modified_data['products']['production_cost'] * multiplier
+            )
+            print(f"  → Production costs reduced by {(1-multiplier)*100}%")
+        
+        return modified_data
+    
+    def _plot_scenario_comparison(self, results):
+        """Plot comparison of different scenarios"""
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))
+        
+        # Plot 1: Total profit comparison
+        scenarios = list(results.keys())
+        profits = [results[scenario]['profit'] for scenario in scenarios]
+        
+        bars = ax1.bar(scenarios, profits, color=['#2E86AB', '#A23B72', '#F18F01', '#C73E1D', '#3BB273'])
+        ax1.set_title('Total Profit by Scenario')
+        ax1.set_ylabel('Total Profit ($)')
+        ax1.grid(True, alpha=0.3)
+        
+        # Add value labels on bars
+        for bar in bars:
+            height = bar.get_height()
+            ax1.text(bar.get_x() + bar.get_width()/2., height + 1000,
+                    f'${height:,.0f}', ha='center', va='bottom')
+        
+        # Plot 2: Production mix comparison
+        products = ['P1', 'P2', 'P3', 'P4']
+        production_data = {}
+        
+        for product in products:
+            production_data[product] = [
+                results[scenario]['production'].get(f'Production_{product}', 0)
+                for scenario in scenarios
+            ]
+        
+        x = np.arange(len(scenarios))
+        width = 0.2
+        
+        for i, product in enumerate(products):
+            offset = width * i
+            ax2.bar(x + offset, production_data[product], width, label=product)
+        
+        ax2.set_title('Production Quantity by Scenario')
+        ax2.set_xlabel('Scenarios')
+        ax2.set_ylabel('Production Quantity')
+        ax2.set_xticks(x + width * 1.5)
+        ax2.set_xticklabels(scenarios)
+        ax2.legend()
+        ax2.grid(True, alpha=0.3)
+        
+        plt.tight_layout()
+        plt.show()
+
+# Run scenario analysis
+scenario_analyzer = ScenarioAnalyzer(data)
+scenario_results = scenario_analyzer.run_scenarios()
+
+# %% [markdown]
+# ## 7. Business Insights and Recommendations
+
+# %%
+def generate_business_insights(optimizer, data, scenario_results):
+    """Generate actionable business insights"""
+    
+    print("💡 BUSINESS INSIGHTS AND RECOMMENDATIONS")
+    print("="*70)
+    
+    production_quantities = optimizer.solution['production_quantities']
+    products = data['products']['product'].tolist()
+    
+    # Calculate key metrics
+    profit_margins = {
+        row['product']: row['selling_price'] - row['production_cost']
+        for _, row in data['products'].iterrows()
+    }
+    
+    total_production = sum(production_quantities.values())
+    revenue_by_product = {}
+    profit_by_product = {}
+    
+    for product in products:
+        quantity = production_quantities[f'Production_{product}']
+        revenue_by_product[product] = quantity * data['products'][
+            data['products']['product'] == product]['selling_price'].values[0]
+        profit_by_product[product] = quantity * profit_margins[product]
+    
+    total_revenue = sum(revenue_by_product.values())
+    total_profit = sum(profit_by_product.values())
+    
+    print("\n📊 KEY PERFORMANCE INDICATORS:")
+    print("-"*40)
+    print(f"Total Weekly Profit: ${total_profit:,.2f}")
+    print(f"Total Weekly Revenue: ${total_revenue:,.2f}")
+    print(f"Total Production: {total_production:.0f} units")
+    print(f"Profit Margin: {(total_profit/total_revenue)*100:.1f}%")
+    
+    print("\n🏆 TOP PERFORMING PRODUCTS (by profit contribution):")
+    print("-"*55)
+    product_contributions = sorted(
+        [(product, profit) for product, profit in profit_by_product.items()],
+        key=lambda x: x[1], reverse=True
+    )
+    
+    for product, profit in product_contributions:
+        contribution_pct = (profit / total_profit) * 100
+        print(f"  {product}: ${profit:,.2f} ({contribution_pct:.1f}%)")
+    
+    print("\n🔧 BOTTLENECK ANALYSIS:")
+    print("-"*30)
+    
+    # Identify binding constraints
+    binding_constraints = [
+        (name, info) for name, info in optimizer.solution['constraints'].items()
+        if info['slack'] == 0 and ('Machine' in name or 'Material' in name)
+    ]
+    
+    if binding_constraints:
+        print("The following constraints are limiting production:")
+        for constraint, info in binding_constraints:
+            print(f"  ⚠️  {constraint}")
+    else:
+        print("  ✅ No major bottlenecks identified")
+    
+    print("\n💡 STRATEGIC RECOMMENDATIONS:")
+    print("-"*35)
+    
+    # Recommendation 1: Focus on high-margin products
+    high_margin_products = sorted(
+        [(p, m) for p, m in profit_margins.items()],
+        key=lambda x: x[1], reverse=True
+    )[:2]
+    
+    print("1. PRODUCT FOCUS:")
+    for product, margin in high_margin_products:
+        current_production = production_quantities[f'Production_{product}']
+        max_demand = data['products'][data['products']['product'] == product]['max_demand'].values[0]
+        
+        if current_production < max_demand:
+            print(f"   • Increase production of {product} (margin: ${margin:.0f})")
+        else:
+            print(f"   • {product} is already at maximum demand")
+    
+    # Recommendation 2: Capacity investment
+    machine_utilization = {}
+    for machine in data['machines']['machine']:
+        total_used = sum(
+            data['machine_time'].loc[product, machine] * 
+            production_quantities[f'Production_{product}']
+            for product in products
+        )
+        capacity = data['machines'][data['machines']['machine'] == machine]['capacity'].values[0]
+        utilization = (total_used / capacity) * 100
+        machine_utilization[machine] = utilization
+    
+    high_utilization_machines = [
+        (machine, util) for machine, util in machine_utilization.items()
+        if util > 80
+    ]
+    
+    if high_utilization_machines:
+        print("\n2. CAPACITY INVESTMENT:")
+        for machine, util in high_utilization_machines:
+            print(f"   • Consider expanding capacity for {machine} ({util:.1f}% utilized)")
+    
+    # Recommendation 3: Scenario-based insights
+    base_profit = scenario_results['Base Case']['profit']
+    best_scenario = max(
+        [(scenario, results['profit']) for scenario, results in scenario_results.items()],
+        key=lambda x: x[1]
+    )
+    
+    if best_scenario[0] != 'Base Case':
+        improvement = ((best_scenario[1] - base_profit) / base_profit) * 100
+        print(f"\n3. STRATEGIC OPPORTUNITY:")
+        print(f"   • {best_scenario[0]} scenario shows {improvement:.1f}% higher profit potential")
+    
+    # Recommendation 4: Cost optimization
+    low_margin_products = [
+        (p, m) for p, m in profit_margins.items()
+        if m < np.mean(list(profit_margins.values()))
+    ]
+    
+    if low_margin_products:
+        print("\n4. COST OPTIMIZATION:")
+        for product, margin in low_margin_products[:2]:
+            print(f"   • Review cost structure for {product} (margin: ${margin:.0f})")
+
+# Generate insights
+generate_business_insights(optimizer, data, scenario_results)
+
+# %% [markdown]
+# ## 8. Implementation and Next Steps
+
+# %%
+print("🚀 IMPLEMENTATION ROADMAP")
+print("="*50)
+
+implementation_steps = [
+    ("IMMEDIATE (Week 1)", [
+        "Implement optimal production quantities from base model",
+        "Monitor machine utilization rates",
+        "Track actual vs predicted profit margins"
+    ]),
+    ("SHORT-TERM (Month 1)", [
+        "Conduct cost reduction initiatives for low-margin products",
+        "Explore capacity expansion for bottleneck machines",
+        "Implement demand forecasting improvements"
+    ]),
+    ("MEDIUM-TERM (Quarter 1)", [
+        "Automate production planning with optimization model",
+        "Develop supplier relationships for material cost reduction",
+        "Implement real-time production monitoring"
+    ]),
+    ("LONG-TERM (Year 1)", [
+        "Expand product portfolio based on optimization insights",
+        "Implement predictive maintenance for critical machines",
+        "Develop AI-powered dynamic pricing strategy"
+    ])
+]
+
+for timeframe, steps in implementation_steps:
+    print(f"\n{timeframe}:")
+    for step in steps:
+        print(f"  • {step}")
+
+# %% [markdown]
+# ## Summary
+# 
+# This optimization project demonstrates how linear programming can solve complex business problems. Key achievements:
+# 
+# 1. **Optimal Production Plan**: Identified the profit-maximizing product mix
+# 2. **Resource Optimization**: Efficient allocation of machines and materials
+# 3. **Sensitivity
